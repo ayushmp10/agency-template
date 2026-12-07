@@ -119,6 +119,15 @@ td.empty, p.empty { color: var(--color-muted); padding-block: var(--space-md); t
 .session dd { margin: var(--space-2xs) 0 0; font-weight: 500; font-variant-numeric: tabular-nums; }
 .session dd[data-tone="open"] { color: var(--color-accent-2); }
 
+/* ---- held for review */
+.held { margin-bottom: var(--space-xl); }
+.held h2 { margin-bottom: var(--space-2xs); }
+.held__note { font-size: var(--text-sm); color: var(--color-muted); margin-bottom: var(--space-md); }
+.account--held { grid-template-columns: 32px minmax(0, 1fr) auto; }
+.account--held small { display: block; white-space: normal; }
+.btn--quiet { background: transparent; color: var(--color-accent); box-shadow: inset 0 0 0 var(--rule-hair) var(--color-accent); }
+@media (hover: hover) { .btn--quiet:hover { background: color-mix(in oklab, var(--color-accent) 12%, transparent); color: var(--color-accent-hi); } }
+
 /* ---- activity */
 .col { display: grid; gap: var(--space-2xl); align-content: start; min-width: 0; }
 .activity { min-width: 0; }

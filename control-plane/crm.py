@@ -51,8 +51,8 @@ def _bullets(items: list[str]) -> list[dict]:
 async def create_record(
     *, name: str, website: str | None, preview_url: str, live: bool, summary: str,
     qualification: dict, audit_points: list[str], email: str, ig_dm: str,
-    design_summary: str, review_notes: list[str], run_notes: list[str],
-) -> None:
+    design_summary: str, review_notes: list[str], run_notes: list[str], status: str | None = None,
+) -> str:
     children = [
         {
             "object": "block", "type": "callout",
@@ -78,7 +78,7 @@ async def create_record(
         parent={"data_source_id": await _source()},
         properties={
             "Business Name": {"title": [{"text": {"content": name}}]},
-            "Status": {"select": {"name": "Demo Ready" if live else "Demo Deploying"}},
+            "Status": {"select": {"name": status or ("Demo Ready" if live else "Demo Deploying")}},
             "Current Site": {"url": website},
             "Preview URL": {"url": preview_url},
             "Audit & Outreach": {"rich_text": _text(summary[:1900])},

@@ -7,7 +7,8 @@ The laptop only prepares and thinks; Google sends. Notion is the hand-off:
   find the contact email                     picks a send time for Queued leads
   write the first email + nudge from          sends from your Gmail at that time
     outreach_templates.md                     sends the nudge 5 business days later
-  set Outreach Status = Queued               catches replies, bounces, opt-outs, out-of-office
+  set Outreach Status = Review concept       catches replies, bounces, opt-outs, out-of-office
+  (you check it and set Queued yourself)
                                               pushes "X replied" to your phone (Notion @mention)
   reads replies (Status = Replied):          turns a Reply Draft into a Gmail draft in the
     Haiku sorts them, Sonnet drafts             thread and pushes "draft ready"
@@ -28,6 +29,7 @@ import httpx
 from bs4 import BeautifulSoup
 
 import crm
+import gates
 import usage
 from llm import UsageLimitReached, call_claude
 from schemas import ProblemLine, ReplyTriage
@@ -198,7 +200,8 @@ async def _closed_elsewhere(email: str) -> bool:
 # ------------------------------------------------------------------ queueing
 async def queue_lead(page_id: str, business: str, website: str | None, primary_type: str,
                      address: str, problem: str, preview_url: str) -> str:
-    """Prepare the first email for a published demo and hand it to Apps Script. Returns the new status."""
+    """Prepare the first email for a published demo. It waits for your approval in Notion
+    (APPROVAL_STATUS) unless that is set to "Queued". Returns the new status."""
     async with httpx.AsyncClient() as http:
         email, source = await find_contact(http, website)
     if email and (suppressed(email) or await _closed_elsewhere(email)):
@@ -206,7 +209,8 @@ async def queue_lead(page_id: str, business: str, website: str | None, primary_t
         return "Not interested"
     # The email is always written, so adding an address later is the only step left.
     msg = compose(business, primary_type, address, problem, preview_url)
-    status = "Queued" if email else "Needs contact"
+    # With an address the email waits for your OK (APPROVAL_STATUS); Apps Script only sends "Queued".
+    status = gates.APPROVAL_STATUS if email else "Needs contact"
     await crm.update(page_id, {
         **({"Contact Email": {"email": email}} if email else {}),
         "Outreach Status": {"select": {"name": status}},
@@ -219,7 +223,10 @@ async def queue_lead(page_id: str, business: str, website: str | None, primary_t
         await crm.notify(page_id, f"{business}: no contact email found ({source}). The email is written; add an address in Contact Email and set Outreach Status to Queued, or reach out another way.")
         return "Needs contact"
     usage.record("outreach_queued", lead=business, email_source=source)
-    return "Queued"
+    if status != "Queued":
+        await crm.notify(page_id, f"{business}: the concept page and first email are ready for your review. "
+                                  f"If both look right, set Outreach Status to Queued and it will be scheduled.")
+    return status
 
 
 async def problem_line_from_page(page_id: str, business: str) -> str:

@@ -15,8 +15,13 @@ Per lead:
   code    (Sonnet)    -> writes page.tsx + page.css under Hallmark's Floor and build rules
   check + fix         -> tsc + dev-server render; Sonnet edits on failure (2 tries)
   sweep               -> Hallmark sloplint (static + render tiers); one fix batch
-  finish review       -> Hallmark's review-finish.md on the render screenshots; one fix batch
-  publish             -> one GitHub commit, wait for Vercel, then Notion record
+  finish review       -> Hallmark's review-finish.md on the render screenshots; one fix batch,
+                         then a second review of the fixed page
+  gate                -> live only with a 'ship' review, no open sloplint FAILs and no visible
+                         placeholder text; otherwise held on a review/<slug> branch for you
+  publish             -> one GitHub commit, wait for Vercel, then Notion record; the first
+                         email waits as 'Review concept' until you set it to Queued
+See gates.py for the thresholds.
 See hallmark.py for what of Hallmark runs where, and what is left out.
 """
 
@@ -40,6 +45,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 load_dotenv(Path(__file__).parent / ".env")
 
 import crm  # noqa: E402
+import gates  # noqa: E402
 import outreach  # noqa: E402
 import usage  # noqa: E402
 import hallmark as hm  # noqa: E402
@@ -129,6 +135,9 @@ async def prepare_candidate(http: httpx.AsyncClient, p: dict) -> dict:
 
     lead["existing_status"] = await crm.find_existing(name)
     if lead["existing_status"] or (sb.PREVIEWS_DIR / slug).exists():
+        return lead
+    lead["skipped_before"] = gates.load_skipped(sb.WORK_DIR).get(name)
+    if lead["skipped_before"]:
         return lead
 
     work = sb.WORK_DIR / slug
@@ -292,6 +301,11 @@ Reviews:
             f.write_bytes(data)
             image_files.append(f.name)
 
+        # ---- gate: enough real material for a page with no gaps? ----------
+        thin = gates.material_problems(len(image_files), lead["hours"]["schedule"], catalog)
+        if thin:
+            raise gates.LeadSkipped("; ".join(thin))
+
         # ---- Hallmark: deal + draw (scripts, no model usage) ----------
         genre = hm.genre_for(lead["primary_type"])
         res_url = lead["scraped"].get("ordering_links", {}).get("reservations") or ""
@@ -397,6 +411,10 @@ Story: {json.dumps(story)}
 Hours: {json.dumps(lead["hours"])}
 Actions: order {order_url or "none (no order button)"}; reservations {res_url or "none (no booking button)"}; call {("tel:" + re.sub(r"[^0-9+]", "", lead["phone"])) if lead["phone"] else "none"}; directions {maps_url}; their current site {lead["website"] or "none"}
 
+# Missing facts
+These are not known: {json.dumps(data_gaps)}. Leave anything that would need them out of the page entirely.
+Never show a visitor placeholder text ("to be added", "coming soon", "TBD", "[insert ...]", a dashed empty box). A shorter page with only real material is better than a complete-looking one with gaps.
+
 # Required preview chrome (quiet, in the theme's material; counts as chrome, not a section)
 1. A thin bar above the nav: "Concept preview for {name} by {AGENCY_NAME}" and a text button "Compare with current site" opening a dialog that shows the current site screenshot ({old_site_src}; if none, only the points) beside these points: {json.dumps(plan.audit_dossier.friction_points)}. Escape, the close button and a click outside close it; focus is trapped while open and returns to the button.
 2. On phones only, a fixed bottom bar with Call and the primary action; pad the page so it never covers content.
@@ -427,6 +445,21 @@ Actions: order {order_url or "none (no order button)"}; reservations {res_url or
         if not await check_and_repair("build"):
             raise RuntimeError("page does not build after automatic fixes")
 
+        # ---- placeholders: one targeted fix, the final gate checks again -----
+        found = gates.find_placeholders(page_file.read_text(encoding="utf-8"))
+        if found:
+            log_event(job_id, "FIX", f"{label} Removing {len(found)} placeholder(s) from {name}...")
+            await call_claude(
+                "fix", hm.fix_system(),
+                "The page shows visitors placeholder text for facts we don't have. Remove each one and the element "
+                "around it (or the whole section if nothing real is left in it). Do not invent the missing facts.\n\n"
+                + "\n".join(f"- ...{x}..." for x in found),
+                log, workdir=page_dir,
+            )
+            if not await check_and_repair("after placeholder fix"):
+                raise RuntimeError("page broken after removing placeholders")
+            run_notes.append(f"Placeholder fix: {len(found)} removed")
+
         # ---- sweep: sloplint (script) then one fix batch -------------------
         url_local = f"http://localhost:{sb.DEV_PORT}/{slug}"
         lint_dir = work / "lint"
@@ -447,24 +480,34 @@ Actions: order {order_url or "none (no order button)"}; reservations {res_url or
 
         # ---- finish review (Hallmark's review-finish.md, fresh context) ----
         review_notes: list[str] = []
-        shots = [Path(p) for p in report.get("screenshots", [])]
-        if REVIEW_ENABLED and shots:
-            rdir = work / "review"
+        review_ran, final_verdict = False, None
+        rdir = work / "review"
+
+        async def review_once(shot_paths: list[Path], report_now: dict, note: str) -> tuple[FinishReview, str]:
             shutil.rmtree(rdir, ignore_errors=True)
             rdir.mkdir()
-            for p in shots:
+            for p in shot_paths:
                 shutil.copy(p, rdir / p.name)
             shutil.copy(page_file, rdir / "page.tsx.txt")
             shutil.copy(hm.HALLMARK_DIR / chosen["file"], rdir / "theme.md")
             shutil.copy(hm.HALLMARK_DIR / chosen["picture"], rdir / "theme.jpg")
             stamp = "\n".join(css_file.read_text(encoding="utf-8").splitlines()[:4])
-            log_event(job_id, "REVIEW", f"{label} Hallmark finish review of {name}...")
-            review, review_model = await call_claude(
+            result, model_used = await call_claude(
                 "review", hm.review_system(),
-                f"Screenshots: {', '.join(p.name for p in shots)}. Component source: page.tsx.txt. Theme file: theme.md, its picture: theme.jpg.\n"
-                f"The stamp's lines:\n{stamp}\nThere was no hero review in this run. Remaining linter findings: {hm.format_findings(hm.open_findings(report)) or 'none'}",
+                f"Screenshots: {', '.join(p.name for p in shot_paths)}. Component source: page.tsx.txt. Theme file: theme.md, its picture: theme.jpg.\n"
+                f"The stamp's lines:\n{stamp}\n{note} Remaining linter findings: {hm.format_findings(hm.open_findings(report_now)) or 'none'}\n"
+                "Only say 'ship' if you would send this page to the owner today as it is.",
                 log, output_format=FinishReview, workdir=rdir,
             )
+            return result, model_used
+
+        shots = [Path(p) for p in report.get("screenshots", [])]
+        if REVIEW_ENABLED and shots:
+            log_event(job_id, "REVIEW", f"{label} Hallmark finish review of {name}...")
+            review, review_model = await review_once(shots, report, "There was no hero review in this run.")
+            review_ran, final_verdict = True, review.verdict
+            if review.verdict == "fix" and not review.findings:
+                final_verdict = "ship"
             review_notes = [f"{f.where}: {f.defect} -> {f.action}" for f in review.findings]
             run_notes.append(f"Finish review ({review_model}): {review.verdict}, {len(review.findings)} findings; gap: {review.idea_gap[:160]}")
             if review.verdict in ("fix", "rebuild") and review.findings:
@@ -486,8 +529,18 @@ Actions: order {order_url or "none (no order button)"}; reservations {res_url or
                     report = final
                     fs = final.get("summary", {})
                     run_notes.append(f"sloplint final: {fs.get('fails')} FAIL, {fs.get('reflex')} REFLEX, {fs.get('waived', 0)} waived")
+                    # Gate: look again with fresh eyes. Only a 'ship' here lets the page go live.
+                    shots2 = [Path(p) for p in report.get("screenshots", [])]
+                    if shots2:
+                        log_event(job_id, "REVIEW", f"{label} Second look at {name} after the fixes...")
+                        review2, review2_model = await review_once(
+                            shots2, report, f"This is the second review, after fixes for: {review.idea_gap[:300]}"
+                        )
+                        final_verdict = review2.verdict
+                        review_notes += [f"Second review: {f.where}: {f.defect} -> {f.action}" for f in review2.findings]
+                        run_notes.append(f"Second review ({review2_model}): {review2.verdict}, {len(review2.findings)} findings")
         if report.get("summary", {}).get("fails", 0):
-            run_notes.append("Open Floor FAILs remain; check before sending")
+            run_notes.append("Open Floor FAILs remain")
 
         await hm.log_build({
             "shape": plan.shape, "theme": chosen["slug"], "axes": f"{chosen['paper']['band']}/{chosen['display']['class']}/{chosen['accent']['band']}",
@@ -495,18 +548,30 @@ Actions: order {order_url or "none (no order button)"}; reservations {res_url or
             "prompt": deal_prompt, "entry": slug,
         })
 
-        # ---- publish ----------------------------------------------------
-        log_event(job_id, "PUBLISH", f"{label} Publishing {name} (/{slug})...")
+        # ---- gate: go live, or hold for the owner ---------------------------
+        placeholders = gates.find_placeholders(page_file.read_text(encoding="utf-8"))
+        hold_reasons = gates.finish_gate(
+            review_ran=review_ran, review_verdict=final_verdict,
+            lint_fails=int(report.get("summary", {}).get("fails", 0) or 0), placeholders=placeholders,
+        )
         files: dict[str, str | bytes | None] = {
             sb.page_repo_path(slug, n): (page_dir / n).read_text(encoding="utf-8")
             for n in ("page.tsx", "page.css", "tokens.css", "base.css")
         }
         if lead.get("shot_file"):
             files[f"public/previews/{slug}/{lead['shot_file'].name}"] = lead["shot_file"].read_bytes()
-        await sb.github_commit(http, files, f"feat: concept site for {name} (/{slug}), Hallmark {chosen['name']}")
-        url = sb.preview_url(slug)
 
-        task = asyncio.create_task(finish_publish(job_id, lead, qual, plan, picks_reply, url, review_notes, run_notes))
+        if hold_reasons:
+            branch = sb.review_branch(slug)
+            log_event(job_id, "HELD", f"{label} Holding {name} for your review: {'; '.join(hold_reasons)[:160]}")
+            await sb.github_commit(http, files, f"review: concept site for {name} (/{slug}), held by the quality gate", branch=branch)
+            run_notes.append(f"Held for review on branch {branch}: " + "; ".join(hold_reasons))
+            task = asyncio.create_task(finish_hold(job_id, lead, qual, plan, picks_reply, review_notes, run_notes, hold_reasons))
+        else:
+            log_event(job_id, "PUBLISH", f"{label} Publishing {name} (/{slug})...")
+            await sb.github_commit(http, files, f"feat: concept site for {name} (/{slug}), Hallmark {chosen['name']}")
+            url = sb.preview_url(slug)
+            task = asyncio.create_task(finish_publish(job_id, lead, qual, plan, picks_reply, url, review_notes, run_notes))
         _pending_publishes.add(task)
         task.add_done_callback(_pending_publishes.discard)
     except Exception:
@@ -544,6 +609,62 @@ async def finish_publish(job_id, lead, qual, plan: HallmarkPlan, picks_reply: st
             log_event(job_id, "OUTREACH", f"{lead['name']}: outreach {status.lower()}")
     except Exception as e:
         log_event(job_id, "ERROR", f"Notion record for {lead['name']} failed: {str(e)[:100]}", url)
+
+
+async def finish_hold(job_id, lead, qual, plan: HallmarkPlan, picks_reply: str, review_notes, run_notes, hold_reasons):
+    """Record a held page in Notion and tell the owner. Nothing is published or queued."""
+    slug = lead["slug"]
+    url = sb.branch_preview_url(slug) or sb.compare_url(slug)
+    dossier = plan.audit_dossier
+    summary = (
+        f"HELD for review: {'; '.join(hold_reasons)}\n\n"
+        f"Score {qual['opportunity_score']}/10 ({qual['primary_deficiency'].replace('_', ' ').lower()}). {qual['justification']}\n"
+        f"Pitch: {qual['target_client_pitch']}"
+    )
+    try:
+        page_id = await crm.create_record(
+            name=lead["name"], website=lead["website"], preview_url=url, live=False, summary=summary,
+            qualification=qual, audit_points=dossier.friction_points,
+            email=dossier.email_outreach, ig_dm=dossier.ig_dm,
+            design_summary=(picks_reply.strip() or plan.picks_block)[:6000],
+            review_notes=review_notes, run_notes=run_notes, status=gates.HELD_STATUS,
+        )
+        await crm.update(page_id, {"Outreach Status": {"select": {"name": "Needs you"}}})
+        gates.save_held(lead["work"], {
+            "page_id": page_id, "name": lead["name"], "slug": slug, "website": lead["website"],
+            "primary_type": lead["primary_type"], "address": lead["address"],
+            "email_problem": dossier.email_problem, "reasons": hold_reasons,
+        })
+        await crm.notify(page_id, f"{lead['name']}: the concept page was held back ({'; '.join(hold_reasons)[:300]}). "
+                                  f"It is on the branch {sb.review_branch(slug)}. Fix it there or leave it; to publish it as it is, "
+                                  f"use Approve on the dashboard.")
+        log_event(job_id, "HELD", f"{lead['name']} held for your review and logged in Notion", url)
+    except Exception as e:
+        log_event(job_id, "ERROR", f"Notion record for held {lead['name']} failed: {str(e)[:100]}", url)
+
+
+async def approve_held(slug: str) -> str:
+    """You looked at a held page and want it live: merge its branch, then prepare the email
+    (which still waits as 'Review concept' for your final OK)."""
+    slug = sb.safe_slug(slug)
+    meta = gates.load_held(sb.WORK_DIR / slug)
+    if not meta:
+        raise HTTPException(404, f"No held page named {slug}")
+    async with httpx.AsyncClient() as http:
+        await sb.merge_branch(http, sb.review_branch(slug), f"feat: concept site for {meta['name']} (/{slug}), approved after review")
+        url = sb.preview_url(slug)
+        live = await sb.wait_for_live(http, url)
+    await crm.update(meta["page_id"], {
+        "Status": {"select": {"name": "Demo Ready" if live else "Demo Deploying"}},
+        "Preview URL": {"url": url},
+    })
+    status = "Demo Deploying"
+    if live:
+        status = await outreach.queue_lead(meta["page_id"], meta["name"], meta["website"], meta["primary_type"],
+                                           meta["address"], meta["email_problem"], url)
+    gates.held_file(sb.WORK_DIR / slug).unlink(missing_ok=True)
+    log_event("review", "APPROVED", f"{meta['name']} approved and merged; outreach {status.lower()}", url)
+    return status
 
 
 # =====================================================================
@@ -611,6 +732,9 @@ async def _run_campaign(job_id: str, query: str, max_leads: int):
                 if lead["existing_status"]:
                     log_event(job_id, "SKIP", f"{tag} {lead['name']} is already in Notion ({lead['existing_status']}).")
                     continue
+                if lead.get("skipped_before"):
+                    log_event(job_id, "SKIP", f"{tag} {lead['name']} was skipped before: {'; '.join(lead['skipped_before'])}")
+                    continue
                 if "work" not in lead:
                     log_event(job_id, "SKIP", f"{tag} {lead['name']} already has a local preview.")
                     continue
@@ -636,6 +760,11 @@ async def _run_campaign(job_id: str, query: str, max_leads: int):
                     await build_lead(job_id, http, lead, qual, label)
                 except UsageLimitReached:
                     raise
+                except gates.LeadSkipped as e:
+                    gates.remember_skip(sb.WORK_DIR, lead["name"], str(e).split("; "))
+                    usage.record("lead_end", outcome=f"skipped (thin material: {e})")
+                    log_event(job_id, "SKIP", f"{tag} Skipped {lead['name']}: not enough real material ({e})")
+                    continue
                 except Exception as e:
                     usage.record("lead_end", outcome="failed")
                     log_event(job_id, "ERROR", f"{label} {lead['name']} not published: {str(e)[:140]}")
@@ -667,6 +796,22 @@ async def stream_telemetry():
             await asyncio.sleep(1.5)
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")
+
+
+@app.get("/api/held")
+async def list_held():
+    """Pages the quality gate held back, with why."""
+    out = []
+    for f in sorted(sb.WORK_DIR.glob("*/held.json")):
+        meta = gates.load_held(f.parent) or {}
+        out.append({"slug": meta.get("slug"), "name": meta.get("name"), "reasons": meta.get("reasons", []),
+                    "preview": sb.branch_preview_url(meta.get("slug", "")) or sb.compare_url(meta.get("slug", ""))})
+    return out
+
+
+@app.post("/api/held/{slug}/approve")
+async def approve_held_route(slug: str):
+    return {"slug": slug, "outreach_status": await approve_held(slug)}
 
 
 @app.post("/api/outreach/backfill")

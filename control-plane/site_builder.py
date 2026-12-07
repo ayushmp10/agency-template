@@ -111,15 +111,24 @@ def _gh_headers() -> dict:
     return {"Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}", "Accept": "application/vnd.github+json"}
 
 
-async def github_commit(http: httpx.AsyncClient, files: dict[str, str | bytes | None], message: str) -> str:
-    """Commit several files to main in ONE commit (one Vercel build).
+async def github_commit(http: httpx.AsyncClient, files: dict[str, str | bytes | None], message: str,
+                        branch: str = "main") -> str:
+    """Commit several files to a branch in ONE commit (one Vercel build).
 
     files maps repo path -> new content, or None to delete the path.
+    A branch other than main is created from main's head if it doesn't exist yet;
+    Vercel then builds it as a preview deployment, not production.
     """
     repo, h = os.environ["GITHUB_REPO"], _gh_headers()
     api = f"https://api.github.com/repos/{repo}/git"
-    ref = (await http.get(f"{api}/ref/heads/main", headers=h)).json()
-    head_sha = ref["object"]["sha"]
+    r = await http.get(f"{api}/ref/heads/{branch}", headers=h)
+    if r.status_code == 404 and branch != "main":
+        main_sha = (await http.get(f"{api}/ref/heads/main", headers=h)).json()["object"]["sha"]
+        made = await http.post(f"{api}/refs", headers=h, json={"ref": f"refs/heads/{branch}", "sha": main_sha})
+        made.raise_for_status()
+        r = await http.get(f"{api}/ref/heads/{branch}", headers=h)
+    r.raise_for_status()
+    head_sha = r.json()["object"]["sha"]
     base_tree = (await http.get(f"{api}/commits/{head_sha}", headers=h)).json()["tree"]["sha"]
 
     tree = []
@@ -136,9 +145,42 @@ async def github_commit(http: httpx.AsyncClient, files: dict[str, str | bytes | 
     new_tree.raise_for_status()
     commit = await http.post(f"{api}/commits", headers=h, json={"message": message, "tree": new_tree.json()["sha"], "parents": [head_sha]})
     commit.raise_for_status()
-    upd = await http.patch(f"{api}/refs/heads/main", headers=h, json={"sha": commit.json()["sha"]})
+    upd = await http.patch(f"{api}/refs/heads/{branch}", headers=h, json={"sha": commit.json()["sha"]})
     upd.raise_for_status()
     return commit.json()["sha"]
+
+
+async def merge_branch(http: httpx.AsyncClient, branch: str, message: str) -> str:
+    """Merge a review branch into main (one Vercel production build), then delete the branch."""
+    repo, h = os.environ["GITHUB_REPO"], _gh_headers()
+    r = await http.post(f"https://api.github.com/repos/{repo}/merges", headers=h,
+                        json={"base": "main", "head": branch, "commit_message": message})
+    if r.status_code == 204:
+        sha = ""  # already merged
+    else:
+        r.raise_for_status()
+        sha = r.json()["sha"]
+    await http.delete(f"https://api.github.com/repos/{repo}/git/refs/heads/{branch}", headers=h)
+    return sha
+
+
+def review_branch(slug: str) -> str:
+    return f"review/{slug}"
+
+
+def branch_preview_url(slug: str) -> str:
+    """Vercel's stable URL for a branch's latest preview build. Vercel shortens labels over
+    63 characters with a hash we can't compute; then this returns "" and the GitHub
+    compare link (which shows Vercel's preview link in its checks) is the way in."""
+    project = os.environ.get("VERCEL_PROJECT_NAME", "agency-template")
+    scope = os.environ.get("VERCEL_SCOPE", "").strip()
+    branch = re.sub(r"[^a-z0-9-]", "-", review_branch(slug).lower())
+    label = f"{project}-git-{branch}" + (f"-{scope}" if scope else "")
+    return f"https://{label}.vercel.app/{slug}" if len(label) <= 63 else ""
+
+
+def compare_url(slug: str) -> str:
+    return f"https://github.com/{os.environ.get('GITHUB_REPO', '')}/compare/main...{review_branch(slug)}"
 
 
 def preview_url(slug: str) -> str:

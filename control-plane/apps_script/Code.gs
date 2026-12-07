@@ -41,7 +41,8 @@ function setup() {
 
 function goLive() {
   const resetFields = {
-    'Outreach Status': { select: { name: 'Queued' } }, 'Thread ID': rich_(''), 'Send At': { date: null },
+    // Back to your review, not straight to Queued: going live never sends anything you haven't OK'd.
+    'Outreach Status': { select: { name: 'Review concept' } }, 'Thread ID': rich_(''), 'Send At': { date: null },
     'First Sent': { date: null }, 'Nudge Due': { date: null }, 'Messages Seen': { number: null },
     'Last Reply': rich_(''), 'Reply Draft': rich_(''), 'Reply Class': { select: null },
   };
@@ -57,7 +58,7 @@ function goLive() {
     n++;
   });
   props_().setProperty('TEST_MODE', 'false');
-  Logger.log('Live. ' + n + ' test lead(s) re-queued; they will be scheduled for real send times on the next round.');
+  Logger.log('Live. ' + n + ' test lead(s) set back to Review concept. Set each to Queued in Notion when you want it sent.');
 }
 
 function tick() {

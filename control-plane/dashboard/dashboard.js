@@ -11,8 +11,8 @@ const el = (tag, props = {}, ...kids) => {
   return n;
 };
 
-const DONE_STEPS = new Set(['LIVE', 'DONE', 'QUALIFIED']);
-const OPEN_STEPS = new Set(['PAUSED', 'ERROR', 'FALLBACK', 'DEPLOYING']);
+const DONE_STEPS = new Set(['LIVE', 'DONE', 'QUALIFIED', 'APPROVED']);
+const OPEN_STEPS = new Set(['PAUSED', 'ERROR', 'FALLBACK', 'DEPLOYING', 'HELD']);
 const toneFor = (step) => (DONE_STEPS.has(step) ? 'done' : OPEN_STEPS.has(step) ? 'open' : '');
 const fmtInt = (n) => (n == null ? 'none' : Math.round(n).toLocaleString());
 const money = (n) => {
@@ -190,5 +190,46 @@ es.onmessage = (e) => {
   $('#logs').replaceChildren(...(rows.length ? rows : [el('tr', {}, el('td', { colspan: 4, class: 'empty', text: 'No activity yet. Start a campaign above and each step shows here as it runs.' }))]));
 };
 
+// ---- pages the quality gate held back
+async function loadHeld() {
+  const box = $('#held-list');
+  try {
+    const r = await fetch('/api/held');
+    if (!r.ok) throw new Error();
+    const held = await r.json();
+    if (!held.length) {
+      box.replaceChildren(el('p', { class: 'empty', text: 'Nothing held. Pages that miss the quality bar show here instead of going live.' }));
+      return;
+    }
+    box.replaceChildren(el('ul', { class: 'accounts', role: 'list' }, ...held.map((h) => {
+      const btn = el('button', { class: 'btn btn--quiet', type: 'button', text: 'Approve' });
+      btn.addEventListener('click', () => approve(h, btn));
+      const why = el('small', { text: (h.reasons || []).join('; ') });
+      const name = el('span', { class: 'account__name' }, el('b', { text: h.name }), why);
+      if (h.preview) why.append(' ', el('a', { href: h.preview, target: '_blank', rel: 'noopener', text: 'Look at it' }));
+      return el('li', { class: 'account account--held' },
+        el('span', { class: 'account__initial', 'aria-hidden': 'true', text: (h.name || '?').trim()[0].toUpperCase() }),
+        name, btn);
+    })));
+  } catch {
+    box.replaceChildren(el('p', { class: 'empty', text: 'Held pages could not be loaded. This refreshes every 15 seconds.' }));
+  }
+}
+
+async function approve(h, btn) {
+  if (!confirm(`Publish ${h.name} as it is? Its email is prepared but still waits in Notion until you set it to Queued.`)) return;
+  btn.disabled = true; btn.setAttribute('aria-busy', 'true'); btn.textContent = 'Publishing';
+  try {
+    const r = await fetch(`/api/held/${encodeURIComponent(h.slug)}/approve`, { method: 'POST' });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    loadHeld();
+  } catch (err) {
+    btn.disabled = false; btn.removeAttribute('aria-busy'); btn.textContent = 'Approve';
+    alert(`Could not publish ${h.name} (${err.message}).`);
+  }
+}
+
 loadUsage();
+loadHeld();
 setInterval(loadUsage, 15000);
+setInterval(loadHeld, 15000);
