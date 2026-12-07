@@ -1,0 +1,8 @@
+.env
+.venv/
+.work/
+tools/node_modules/
+__pycache__/
+.hallmark/
+dashboard/.hallmark/
+*.pyc

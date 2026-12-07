@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Apex Digital control plane</title>
+  <meta name="description" content="Start lead campaigns, follow each run and see what it used of the Claude plan.">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Wix+Madefor+Display:wght@400;500;600&amp;family=Wix+Madefor+Text:wght@400;500;600&amp;display=swap">
+  <link rel="stylesheet" href="dashboard.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to the dashboard</a>
+
+  <header class="bar">
+    <div class="container bar__inner">
+      <a class="wordmark" href="/" aria-label="Apex Digital control plane, home">Apex Digital</a>
+      <p class="bar__meta">Runs on your Claude plan <span class="bar__sep" aria-hidden="true"></span> <span id="hallmark-version">Hallmark</span></p>
+    </div>
+  </header>
+
+  <main id="main" class="container">
+    <section class="launch" aria-labelledby="launch-title">
+      <h1 id="launch-title">Start a campaign</h1>
+      <form class="launch__form" onsubmit="launch(event)">
+        <div class="field field--grow">
+          <label for="q">Search</label>
+          <input id="q" required autocomplete="off" placeholder="bakeries in Hoboken NJ">
+        </div>
+        <div class="field field--count">
+          <label for="n">Sites to build</label>
+          <input id="n" type="number" inputmode="numeric" value="1" min="1" max="3">
+        </div>
+        <button class="btn" id="launch-btn">Run campaign</button>
+        <p class="launch__note" id="launch-note">Each site uses Claude from your plan. Campaigns run one at a time.</p>
+      </form>
+    </section>
+
+    <div class="layout">
+      <div class="col">
+      <section class="run" aria-labelledby="run-title">
+        <div class="run__head">
+          <h2 id="run-title">Latest run</h2>
+          <p class="run__status" id="run-status">Waiting for the first update</p>
+        </div>
+        <div class="glass run__pane" id="run-pane" aria-live="polite">
+          <div class="skeleton" aria-hidden="true"><span></span><span></span><span></span></div>
+          <noscript><p class="empty">This dashboard needs JavaScript to show live runs.</p></noscript>
+        </div>
+        <p class="run__progress" id="jobs"></p>
+      </section>
+
+      <section class="activity" aria-labelledby="activity-title">
+        <h2 id="activity-title">Activity</h2>
+        <table class="log">
+          <thead><tr><th scope="col">Time</th><th scope="col">Step</th><th scope="col">What happened</th><th scope="col"><span class="visually-hidden">Link</span></th></tr></thead>
+          <tbody id="logs"><tr><td colspan="4" class="empty">No activity yet. Start a campaign above and each step shows here as it runs.</td></tr></tbody>
+        </table>
+      </section>
+
+      </div>
+
+      <section class="usage" aria-labelledby="usage-title">
+        <div class="usage__head">
+          <h2 id="usage-title">Usage</h2>
+          <ul class="tabs" role="list" aria-label="Time window">
+            <li><a href="?window=today" data-window="today">Today</a></li>
+            <li><a href="?window=7d" data-window="7d">7 days</a></li>
+            <li><a href="?window=all" data-window="all">All time</a></li>
+          </ul>
+        </div>
+
+        <dl class="tally" id="tally">
+          <div><dt>Claude calls</dt><dd class="num" data-k="calls"></dd></div>
+          <div><dt>Tokens out</dt><dd class="num" data-k="output"></dd></div>
+          <div><dt>Sites published</dt><dd class="num" data-k="sites"></dd></div>
+          <div><dt>API-equivalent</dt><dd class="num" data-k="api_usd"></dd></div>
+        </dl>
+        <p class="usage__note">API-equivalent is what the same tokens would cost on the pay-as-you-go API. It is not billed; it shows which steps use the most of your plan. Claude does not report how much of the plan is left.</p>
+
+        <h3 class="usage__sub">By step, last 7 days</h3>
+        <table class="ledger" id="by-step">
+          <thead><tr><th scope="col">Step</th><th scope="col">Model</th><th scope="col" class="r">Calls</th><th scope="col" class="r">Tokens out</th><th scope="col" class="r">API-equivalent</th></tr></thead>
+          <tbody><tr><td colspan="5" class="empty">Loading usage</td></tr></tbody>
+        </table>
+
+        <h3 class="usage__sub">Per published site, last 7 days</h3>
+        <p class="per-site" id="per-site">Loading</p>
+
+        <h3 class="usage__sub">Google Places</h3>
+        <p class="per-site" id="google">Loading</p>
+
+        <h3 class="usage__sub">Since the daemon started</h3>
+        <dl class="session">
+          <div><dt>Model calls</dt><dd class="num" id="m-success">0</dd></div>
+          <div><dt>Fallbacks</dt><dd class="num" id="m-fallback">0</dd></div>
+          <div><dt>Usage-limit hits</dt><dd class="num" id="m-429">0</dd></div>
+          <div><dt>Timeouts</dt><dd class="num" id="m-503">0</dd></div>
+          <div><dt>Failed calls</dt><dd class="num" id="m-fail">0</dd></div>
+        </dl>
+        <p class="usage__note" id="m-tokens"></p>
+      </section>
+    </div>
+
+  </main>
+
+  <p class="offline" id="offline" role="status" hidden>Lost the connection to the control plane. It restarts on its own; this page reconnects when it is back.</p>
+  <script src="dashboard.js"></script>
+</body>
+</html>
