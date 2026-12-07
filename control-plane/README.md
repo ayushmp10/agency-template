@@ -67,7 +67,6 @@ The laptop prepares; Google sends. Notion is the hand-off between them.
 
 ## Open items
 
-- Next.js 16.4.3 is flagged by npm security advisories and `next build` now stops on it; upgrading to a patched release (16.4.6 or 16.5.0) has not been done.
 - Contact discovery misses sites that render in the browser, Cloudflare-hidden emails and contact-form-only sites; proposed fixes (headless render fallback, decoding, saving social/form/phone links) are not built.
 - Outreach Phase 2 (per-lead demo view tracking on Vercel) and Phase 3 (dashboard outreach panel) are not built.
 - The candidate pool is 6 per requested site (max 20); with strict qualification a campaign can end with no sites.
